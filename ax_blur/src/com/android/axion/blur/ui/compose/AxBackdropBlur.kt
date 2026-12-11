@@ -669,8 +669,9 @@ private class AxBackdropBlurNode(
             } else {
                 0f
             }
+            val resolvedRim = settings.customization.resolveRim(style.rim)
             val sourceFirst = state.resolvedPositionStrategy == AxBackdropBlurPositionStrategy.Local
-            if (!sourceFirst && drawCrossWindowBackdrop(blurRadius, tint, cornerRadius)) {
+            if (!sourceFirst && drawCrossWindowBackdrop(blurRadius, tint, cornerRadius, resolvedRim)) {
                 drawContent()
                 return
             }
@@ -723,7 +724,7 @@ private class AxBackdropBlurNode(
                 }
                 drawOverlay(tint)
             } else {
-                if (sourceFirst && drawCrossWindowBackdrop(blurRadius, tint, cornerRadius)) {
+                if (sourceFirst && drawCrossWindowBackdrop(blurRadius, tint, cornerRadius, resolvedRim)) {
                     drawContent()
                     return
                 }
@@ -741,6 +742,7 @@ private class AxBackdropBlurNode(
         blurRadius: Float,
         tint: Color,
         cornerRadius: Float,
+        resolvedRim: AxBlurRim,
     ): Boolean {
         val blur = nativeBackdropBlurFor(currentValueOf(LocalView))
         lastCoordinates?.takeIf { it.isAttached }?.let {
@@ -749,6 +751,7 @@ private class AxBackdropBlurNode(
             sourceAndroidMatrix.setFrom(sourceMatrix)
             blur.setSourceToLocalTransform(sourceAndroidMatrix, it.size.width, it.size.height)
         }
+        blur.setRim(resolvedRim)
         blur.setBlurRadiusPx(blurRadius)
         val boundsLeft = 0
         val boundsTop = 0
@@ -776,6 +779,7 @@ private class AxBackdropBlurNode(
         current?.onDetachedFromWindow()
         nativeBackdropBlurView = view
         return AxViewBackdropBlur(view, observeSettings = false, applyGlobalCustomization = false).apply {
+            setDrawRimWithBlur(false)
             setEnabled(true)
             onAttachedToWindow()
             nativeBackdropBlur = this

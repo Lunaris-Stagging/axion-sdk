@@ -38,6 +38,9 @@ private object AxBlurRimSettings {
                     lightAngleRange = value.lightAngleRange,
                     glassEdgeWidthDp = value.glassEdgeWidthDp,
                     glassEdgePower = value.glassEdgePower,
+                    liquidRefraction = value.liquidRefraction,
+                    liquidBevelWidthDp = value.liquidBevelWidthDp,
+                    liquidChroma = value.liquidChroma,
                 )
             config = value
         }

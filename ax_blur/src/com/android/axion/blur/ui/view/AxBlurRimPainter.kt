@@ -85,7 +85,8 @@ internal class AxBlurRimPainter {
         val radius = if (cornerRadius.isFinite()) cornerRadius.coerceAtLeast(0f) else 0f
         val clampedAlpha = alpha.coerceIn(0, 255)
         if (
-            style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS &&
+            (style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS ||
+                style.style == AxBlurRim.STYLE_LIQUID_GLASS) &&
                 clipPath == null &&
                 canvas.isHardwareAccelerated &&
                 drawDirectionalGlass(
@@ -207,8 +208,9 @@ internal class AxBlurRimPainter {
         val rad = Math.toRadians(style.lightAngleDeg.toDouble())
         val dirX = cos(rad).toFloat()
         val dirY = sin(rad).toFloat()
-        val edgePx = max(1f, style.glassEdgeWidthDp * density)
-        val edgePow = max(0.5f, style.glassEdgePower)
+        val isLiquid = style.style == AxBlurRim.STYLE_LIQUID_GLASS
+        val edgePx = resolveDirectionalEdgePx(style, density)
+        val edgePow = resolveDirectionalEdgePow(style)
         val totalAlpha = (Color.alpha(style.color) / 255f) * style.strength * (clampedAlpha / 255f)
         if (totalAlpha <= 0f) return true
 
@@ -231,6 +233,10 @@ internal class AxBlurRimPainter {
             max(0f, style.oppositeLightIntensity),
         )
         shader.setFloatUniform("uDirectionalLightAngleRange", max(0.05f, style.lightAngleRange))
+        shader.setFloatUniform(
+            "uChromaStrength",
+            if (isLiquid) style.liquidChroma.coerceIn(0f, 1f) else 0f,
+        )
 
         shaderPaint.shader = shader
         shaderPaint.colorFilter = colorFilter
@@ -309,13 +315,16 @@ internal class AxBlurRimPainter {
             if (inwardVotes < 0 || (inwardVotes == 0 && signedArea < 0f)) {
                 for (i in normals.indices) normals[i] = -normals[i]
             }
-            if (style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS) {
+            if (
+                style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS ||
+                    style.style == AxBlurRim.STYLE_LIQUID_GLASS
+            ) {
                 result +=
                     directionalFallbackMesh(
                         points,
                         normals,
                         style,
-                        min(max(1f, style.glassEdgeWidthDp * density), maxDepth),
+                        min(resolveDirectionalEdgePx(style, density), maxDepth),
                     )
             } else {
                 if (style.glowDepthDp > 0f && style.glowAlpha > 0f) {
@@ -347,6 +356,38 @@ internal class AxBlurRimPainter {
         return result
     }
 
+    private fun resolveDirectionalEdgePx(style: AxBlurRim, density: Float): Float =
+        if (style.style == AxBlurRim.STYLE_LIQUID_GLASS) {
+            max(1.5f, min(style.glassEdgeWidthDp * 0.45f, 4.5f) * density)
+        } else {
+            max(1f, style.glassEdgeWidthDp * density)
+        }
+
+    private fun resolveDirectionalEdgePow(style: AxBlurRim): Float =
+        if (style.style == AxBlurRim.STYLE_LIQUID_GLASS) {
+            max(1.2f, style.glassEdgePower * 1.15f)
+        } else {
+            max(0.5f, style.glassEdgePower)
+        }
+
+    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun curvedSdf1D(inset: Float, edge: Float, edgePow: Float): Float {
+        if (inset <= 0f) return -inset
+        if (inset >= edge) return -edge
+        val per = inset / edge
+        if (per >= 0.85f) return -edge
+        val k = sqrt(per.coerceIn(0f, 1f))
+        var t = 0.5f + 0.5f * k
+        t = t * t * t * (t * (t * 6f - 15f) + 10f)
+        val c = (t - 0.5f) * 2f
+        val curve = 1f - (1f - c).coerceAtLeast(0f).pow(edgePow)
+        return -curve * edge
+    }
+
     private fun directionalFallbackMesh(
         points: FloatArray,
         normals: FloatArray,
@@ -354,17 +395,29 @@ internal class AxBlurRimPainter {
         depth: Float,
     ): Mesh {
         val count = points.size / 2
-        val depths = GLOW_DEPTHS
-        val alphas = GLOW_ALPHAS
+        val depths = DIRECTIONAL_FALLBACK_DEPTHS
         val vertices = FloatArray(count * depths.size * 2)
         val colors = IntArray(count * depths.size)
         val indices = ShortArray(count * (depths.size - 1) * 6)
-        val rgb = style.color and 0x00ffffff
+        val baseRgb = style.color and 0x00ffffff
+        val baseR = Color.red(style.color) / 255f
+        val baseG = Color.green(style.color) / 255f
+        val baseB = Color.blue(style.color) / 255f
         val rad = Math.toRadians(style.lightAngleDeg.toDouble())
-        val dirX = cos(rad).toFloat()
-        val dirY = sin(rad).toFloat()
+        val rawDirX = cos(rad).toFloat()
+        val rawDirY = sin(rad).toFloat()
+        val dirLen =
+            sqrt(rawDirX * rawDirX + rawDirY * rawDirY + DIRECTIONAL_LIGHT_Z * DIRECTIONAL_LIGHT_Z)
+        val dirX = rawDirX / dirLen
+        val dirY = rawDirY / dirLen
+        val dirZ = DIRECTIONAL_LIGHT_Z / dirLen
         val angleDenom = (PI * max(0.05f, style.lightAngleRange)).toFloat()
         val baseAlpha = Color.alpha(style.color) * style.strength
+        val edgePow = resolveDirectionalEdgePow(style)
+        val chromaStrength =
+            if (style.style == AxBlurRim.STYLE_LIQUID_GLASS) style.liquidChroma.coerceIn(0f, 1f)
+            else 0f
+        val chromaMix = chromaStrength * 0.55f
         val depthLimits = FloatArray(count) { depth }
         for (i in 0 until count) {
             val previous = (i + count - 1) % count
@@ -380,32 +433,104 @@ internal class AxBlurRimPainter {
             }
         }
 
+        val defaultEdge = max(1f, depth)
+        val defaultNxyMag = FloatArray(depths.size)
+        val defaultNz = FloatArray(depths.size)
+        val defaultOuterAa = FloatArray(depths.size)
+        for (level in depths.indices) {
+            val inset = depth * depths[level]
+            if (inset > 0f && inset < defaultEdge) {
+                val sOut = curvedSdf1D(inset - 1f, defaultEdge, edgePow)
+                val sIn = curvedSdf1D(inset + 1f, defaultEdge, edgePow)
+                val g = max(0f, (sOut - sIn) * 0.5f)
+                val invLen = 1f / sqrt(g * g + 1f)
+                defaultNxyMag[level] = g * invLen
+                defaultNz[level] = invLen
+                defaultOuterAa[level] = smoothstep(0f, 1.2f, inset)
+            }
+        }
+
         for (i in 0 until count) {
             val nx = normals[i * 2]
             val ny = normals[i * 2 + 1]
             val outX = -nx
             val outY = ny
-            val l1 = directionalLightTerm(outX, outY, dirX, dirY, angleDenom, style.lightIntensity)
-            val l2 =
-                directionalLightTerm(
-                    outX,
-                    outY,
-                    -dirX,
-                    -dirY,
-                    angleDenom,
-                    style.oppositeLightIntensity,
-                )
-            val combined = max(0f, l1 + l2)
-            val raw = (combined * 0.5f).pow(0.85f)
-            val rimLight = raw / (raw + 0.85f)
-            val peakAlpha = baseAlpha * rimLight
+            val limit = depthLimits[i]
+            val useDefault = limit == depth
+            val edge = if (useDefault) defaultEdge else max(1f, limit)
             for (level in depths.indices) {
                 val vertex = level * count + i
-                val inset = depthLimits[i] * depths[level]
+                val inset = limit * depths[level]
                 vertices[vertex * 2] = points[i * 2] + nx * inset
                 vertices[vertex * 2 + 1] = points[i * 2 + 1] + ny * inset
-                colors[vertex] =
-                    rgb or ((peakAlpha * alphas[level]).roundToInt().coerceIn(0, 255) shl 24)
+                var rgb = baseRgb
+                val a =
+                    if (inset <= 0f || inset >= edge) {
+                        0
+                    } else {
+                        val nXYMag: Float
+                        val lightNz: Float
+                        val outerAa: Float
+                        if (useDefault) {
+                            nXYMag = defaultNxyMag[level]
+                            lightNz = defaultNz[level]
+                            outerAa = defaultOuterAa[level]
+                        } else {
+                            val sOut = curvedSdf1D(inset - 1f, edge, edgePow)
+                            val sIn = curvedSdf1D(inset + 1f, edge, edgePow)
+                            val g = max(0f, (sOut - sIn) * 0.5f)
+                            val invLen = 1f / sqrt(g * g + 1f)
+                            nXYMag = g * invLen
+                            lightNz = invLen
+                            outerAa = smoothstep(0f, 1.2f, inset)
+                        }
+                        val lightNx = outX * nXYMag
+                        val lightNy = outY * nXYMag
+                        val l1 =
+                            directionalLightTerm(
+                                lightNx,
+                                lightNy,
+                                lightNz,
+                                dirX,
+                                dirY,
+                                dirZ,
+                                angleDenom,
+                                style.lightIntensity,
+                            )
+                        val l2 =
+                            directionalLightTerm(
+                                lightNx,
+                                lightNy,
+                                lightNz,
+                                -dirX,
+                                -dirY,
+                                dirZ,
+                                angleDenom,
+                                style.oppositeLightIntensity,
+                            )
+                        val combined = l1 + l2
+                        if (combined <= 0f) {
+                            0
+                        } else {
+                            val raw = (combined * 0.5f).pow(0.85f)
+                            val rimLight = raw / (raw + 0.85f)
+                            val alpha = (baseAlpha * rimLight * outerAa).roundToInt().coerceIn(0, 255)
+                            if (chromaStrength > 0.001f && alpha > 0) {
+                                val phase = (lightNx + lightNy) * 0.75f
+                                val r = (baseR * (1f + chromaMix * phase * 0.28f)).coerceIn(0f, 1f)
+                                val gCh =
+                                    (baseG * (1f + chromaMix * (1f - abs(phase)) * 0.08f))
+                                        .coerceIn(0f, 1f)
+                                val b = (baseB * (1f - chromaMix * phase * 0.28f)).coerceIn(0f, 1f)
+                                rgb =
+                                    ((r * 255f).roundToInt() shl 16) or
+                                        ((gCh * 255f).roundToInt() shl 8) or
+                                        (b * 255f).roundToInt()
+                            }
+                            alpha
+                        }
+                    }
+                colors[vertex] = rgb or (a shl 24)
             }
         }
         var index = 0
@@ -430,13 +555,15 @@ internal class AxBlurRimPainter {
     private fun directionalLightTerm(
         nx: Float,
         ny: Float,
+        nz: Float,
         lx: Float,
         ly: Float,
+        lz: Float,
         angleDenom: Float,
         intensity: Float,
     ): Float {
         if (intensity <= 0f) return 0f
-        val dot = (nx * lx + ny * ly).coerceIn(-1f, 1f)
+        val dot = (nx * lx + ny * ly + nz * lz).coerceIn(-1f, 1f)
         if (dot <= 0f) return 0f
         val angle = acos(dot)
         val angleFactor = max(0f, 1f - angle / angleDenom)
@@ -545,6 +672,8 @@ internal class AxBlurRimPainter {
         private val EDGE_ALPHAS = floatArrayOf(0f, 0.7f, 1f, 0.5f, 0f)
         private val GLOW_DEPTHS = floatArrayOf(0f, 0.08f, 0.2f, 0.4f, 0.65f, 1f)
         private val GLOW_ALPHAS = floatArrayOf(0f, 1f, 0.72f, 0.38f, 0.12f, 0f)
+        private val DIRECTIONAL_FALLBACK_DEPTHS =
+            floatArrayOf(0f, 0.04f, 0.10f, 0.20f, 0.35f, 0.55f, 0.80f, 1f)
         private const val DIRECTIONAL_LIGHT_Z = -0.05f
 
         private val directionalShader =
@@ -569,6 +698,7 @@ internal class AxBlurRimPainter {
             uniform float uDirectionalLightIntensity;
             uniform float uDirectionalLightOppositeIntensity;
             uniform float uDirectionalLightAngleRange;
+            uniform float uChromaStrength;
 
             float smooth5Map(float t) {
                 t = mix(0.5, 1.0, t);
@@ -660,7 +790,16 @@ internal class AxBlurRimPainter {
                 half outerAa = smoothstep(half(0.0), half(1.2), half(-rawD));
                 half outAlpha = clamp(rimLight * outerAa * half(uRimColor.a) * half(uAlpha),
                         half(0.0), half(1.0));
-                return half4(half3(uRimColor.rgb) * outAlpha, outAlpha);
+                half3 rimRgb = half3(uRimColor.rgb);
+                if (uChromaStrength > 0.001) {
+                    half phase = nlmXY.x * half(0.75) - nlmXY.y * half(0.75);
+                    half3 prism = half3(half(1.0) + phase * half(0.28),
+                            half(1.0) + (half(1.0) - abs(phase)) * half(0.08),
+                            half(1.0) - phase * half(0.28));
+                    rimRgb = clamp(mix(rimRgb, rimRgb * prism,
+                            half(uChromaStrength) * half(0.55)), half3(0.0), half3(1.0));
+                }
+                return half4(rimRgb * outAlpha, outAlpha);
             }
             """
     }

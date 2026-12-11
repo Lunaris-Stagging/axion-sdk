@@ -26,5 +26,8 @@
         <attr name="axBackdropBlurRimLightAngleRange" format="float" />
         <attr name="axBackdropBlurRimGlassEdgeWidth" format="dimension" />
         <attr name="axBackdropBlurRimGlassEdgePower" format="float" />
+        <attr name="axBackdropBlurRimLiquidRefraction" format="float" />
+        <attr name="axBackdropBlurRimLiquidBevelWidth" format="dimension" />
+        <attr name="axBackdropBlurRimLiquidChroma" format="float" />
     </declare-styleable>
 </resources>
