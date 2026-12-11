@@ -54,6 +54,9 @@ constructor(
     val lightAngleRange: Float = 0.7f,
     val glassEdgeWidthDp: Float = 8.0f,
     val glassEdgePower: Float = 3.0f,
+    val liquidRefraction: Float = 1.0f,
+    val liquidBevelWidthDp: Float = 18.0f,
+    val liquidChroma: Float = 0.4f,
 ) {
     init {
         for (value in
@@ -65,6 +68,7 @@ constructor(
                 glowAlpha,
                 cornerWidthScale,
                 cornerAlphaScale,
+                liquidChroma,
             )) {
             require(value.isFinite() && value in 0f..1f) { "Rim alpha and scale must be in 0..1" }
         }
@@ -77,7 +81,11 @@ constructor(
         require(cornerTaperPower.isFinite() && cornerTaperPower > 0f) {
             "Rim corner taper power must be positive"
         }
-        require(style == STYLE_CLASSIC || style == STYLE_DIRECTIONAL_GLASS) {
+        require(
+            style == STYLE_CLASSIC ||
+                style == STYLE_DIRECTIONAL_GLASS ||
+                style == STYLE_LIQUID_GLASS
+        ) {
             "Unsupported rim style: $style"
         }
         require(lightAngleDeg.isFinite()) { "Rim light angle must be finite" }
@@ -96,11 +104,40 @@ constructor(
         require(glassEdgePower.isFinite() && glassEdgePower > 0f) {
             "Rim glass edge power must be positive"
         }
+        require(liquidRefraction.isFinite() && liquidRefraction in 0f..2f) {
+            "Rim liquid refraction must be in 0..2"
+        }
+        require(liquidBevelWidthDp.isFinite() && liquidBevelWidthDp > 0f) {
+            "Rim liquid bevel width must be positive"
+        }
     }
+
+    val isLiquidGlass: Boolean
+        get() = enabled && style == STYLE_LIQUID_GLASS && liquidRefraction > 0f && liquidBevelWidthDp > 0f
+
+    fun resolveLiquidRefractionPx(density: Float): Float =
+        if (isLiquidGlass && density.isFinite() && density > 0f) {
+            liquidBevelWidthDp * density * liquidRefraction * 0.65f
+        } else {
+            0f
+        }
+
+    fun resolveLiquidBevelWidthPx(density: Float): Float =
+        if (isLiquidGlass && density.isFinite() && density > 0f) {
+            maxOf(2f, liquidBevelWidthDp * density)
+        } else {
+            0f
+        }
+
+    fun resolveLiquidChroma(): Float = if (isLiquidGlass) liquidChroma else 0f
+
+    fun resolveLiquidEdgePower(): Float =
+        if (isLiquidGlass) maxOf(0.8f, glassEdgePower * 0.75f) else 0f
 
     companion object {
         const val STYLE_CLASSIC = 0
         const val STYLE_DIRECTIONAL_GLASS = 1
+        const val STYLE_LIQUID_GLASS = 2
 
         /** Existing surfaces keep their current appearance until explicitly enabled. */
         @JvmField val None = AxBlurRim(enabled = false)
@@ -110,5 +147,7 @@ constructor(
 
         /** HyperOS-inspired 3D directional specular frosted glass rim shader preset. */
         @JvmField val DirectionalGlass = AxBlurRim(style = STYLE_DIRECTIONAL_GLASS)
+
+        @JvmField val LiquidGlass = AxBlurRim(style = STYLE_LIQUID_GLASS)
     }
 }

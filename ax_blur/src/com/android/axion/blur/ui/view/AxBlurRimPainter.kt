@@ -85,7 +85,8 @@ internal class AxBlurRimPainter {
         val radius = if (cornerRadius.isFinite()) cornerRadius.coerceAtLeast(0f) else 0f
         val clampedAlpha = alpha.coerceIn(0, 255)
         if (
-            style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS &&
+            (style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS ||
+                style.style == AxBlurRim.STYLE_LIQUID_GLASS) &&
                 clipPath == null &&
                 canvas.isHardwareAccelerated &&
                 drawDirectionalGlass(
@@ -207,8 +208,19 @@ internal class AxBlurRimPainter {
         val rad = Math.toRadians(style.lightAngleDeg.toDouble())
         val dirX = cos(rad).toFloat()
         val dirY = sin(rad).toFloat()
-        val edgePx = max(1f, style.glassEdgeWidthDp * density)
-        val edgePow = max(0.5f, style.glassEdgePower)
+        val isLiquid = style.style == AxBlurRim.STYLE_LIQUID_GLASS
+        val edgePx =
+            if (isLiquid) {
+                max(1.5f, min(style.glassEdgeWidthDp * 0.45f, 4.5f) * density)
+            } else {
+                max(1f, style.glassEdgeWidthDp * density)
+            }
+        val edgePow =
+            if (isLiquid) {
+                max(1.2f, style.glassEdgePower * 1.15f)
+            } else {
+                max(0.5f, style.glassEdgePower)
+            }
         val totalAlpha = (Color.alpha(style.color) / 255f) * style.strength * (clampedAlpha / 255f)
         if (totalAlpha <= 0f) return true
 
@@ -231,6 +243,10 @@ internal class AxBlurRimPainter {
             max(0f, style.oppositeLightIntensity),
         )
         shader.setFloatUniform("uDirectionalLightAngleRange", max(0.05f, style.lightAngleRange))
+        shader.setFloatUniform(
+            "uChromaStrength",
+            if (isLiquid) style.liquidChroma.coerceIn(0f, 1f) else 0f,
+        )
 
         shaderPaint.shader = shader
         shaderPaint.colorFilter = colorFilter
@@ -309,7 +325,10 @@ internal class AxBlurRimPainter {
             if (inwardVotes < 0 || (inwardVotes == 0 && signedArea < 0f)) {
                 for (i in normals.indices) normals[i] = -normals[i]
             }
-            if (style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS) {
+            if (
+                style.style == AxBlurRim.STYLE_DIRECTIONAL_GLASS ||
+                    style.style == AxBlurRim.STYLE_LIQUID_GLASS
+            ) {
                 result +=
                     directionalFallbackMesh(
                         points,
@@ -569,6 +588,7 @@ internal class AxBlurRimPainter {
             uniform float uDirectionalLightIntensity;
             uniform float uDirectionalLightOppositeIntensity;
             uniform float uDirectionalLightAngleRange;
+            uniform float uChromaStrength;
 
             float smooth5Map(float t) {
                 t = mix(0.5, 1.0, t);
@@ -660,7 +680,16 @@ internal class AxBlurRimPainter {
                 half outerAa = smoothstep(half(0.0), half(1.2), half(-rawD));
                 half outAlpha = clamp(rimLight * outerAa * half(uRimColor.a) * half(uAlpha),
                         half(0.0), half(1.0));
-                return half4(half3(uRimColor.rgb) * outAlpha, outAlpha);
+                half3 rimRgb = half3(uRimColor.rgb);
+                if (uChromaStrength > 0.001) {
+                    half phase = nlmXY.x * half(0.75) - nlmXY.y * half(0.75);
+                    half3 prism = half3(half(1.0) + phase * half(0.28),
+                            half(1.0) + (half(1.0) - abs(phase)) * half(0.08),
+                            half(1.0) - phase * half(0.28));
+                    rimRgb = clamp(mix(rimRgb, rimRgb * prism,
+                            half(uChromaStrength) * half(0.55)), half3(0.0), half3(1.0));
+                }
+                return half4(rimRgb * outAlpha, outAlpha);
             }
             """
     }

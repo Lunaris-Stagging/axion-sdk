@@ -100,6 +100,7 @@ class AxBackdropBlurRenderer @JvmOverloads constructor(
     private val childRect = RectF()
     private val rimPainter by lazy { AxBlurRimPainter() }
     private val nativeBackdropBlur = AxViewBackdropBlur(view, observeSettings = false, applyGlobalCustomization = false).apply {
+        setDrawRimWithBlur(false)
         setEnabled(true)
     }
     private val transformMatrix = Matrix()
@@ -351,6 +352,9 @@ class AxBackdropBlurRenderer @JvmOverloads constructor(
                 lightAngleRange = array.getFloat(R.styleable.AxBackdropBlurLayout_axBackdropBlurRimLightAngleRange, defaults.lightAngleRange),
                 glassEdgeWidthDp = array.getDimension(R.styleable.AxBackdropBlurLayout_axBackdropBlurRimGlassEdgeWidth, defaults.glassEdgeWidthDp * density) / density,
                 glassEdgePower = array.getFloat(R.styleable.AxBackdropBlurLayout_axBackdropBlurRimGlassEdgePower, defaults.glassEdgePower),
+                liquidRefraction = array.getFloat(R.styleable.AxBackdropBlurLayout_axBackdropBlurRimLiquidRefraction, defaults.liquidRefraction),
+                liquidBevelWidthDp = array.getDimension(R.styleable.AxBackdropBlurLayout_axBackdropBlurRimLiquidBevelWidth, defaults.liquidBevelWidthDp * density) / density,
+                liquidChroma = array.getFloat(R.styleable.AxBackdropBlurLayout_axBackdropBlurRimLiquidChroma, defaults.liquidChroma),
             )
             if (array.hasValue(R.styleable.AxBackdropBlurLayout_axBackdropBlurTint)) {
                 backdropTintColor = array.getColor(
@@ -492,6 +496,7 @@ class AxBackdropBlurRenderer @JvmOverloads constructor(
     }
 
     private fun drawCrossWindowBlur(canvas: Canvas): Boolean {
+        nativeBackdropBlur.setRim(customizationState.resolveRim(rim))
         nativeBackdropBlur.setBlurRadiusPx(blurRadiusPx)
         return nativeBackdropBlur.draw(
             canvas,

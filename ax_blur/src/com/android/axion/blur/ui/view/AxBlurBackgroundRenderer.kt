@@ -65,6 +65,10 @@ class AxBlurBackgroundRenderer @JvmOverloads constructor(
         return blur.isTintOverrideEnabled()
     }
 
+    fun isLiquidGlassActive(): Boolean {
+        return blur.isLiquidGlassActive()
+    }
+
     fun setSettings(settingsSpec: AxBackdropBlurSettingsSpec) {
         blur.useSettings(settingsSpec)
     }

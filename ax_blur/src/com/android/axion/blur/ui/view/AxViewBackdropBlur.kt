@@ -26,6 +26,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -74,6 +75,7 @@ class AxViewBackdropBlur @JvmOverloads constructor(
     private val sourceBlurNode = RenderNode("AxViewBackdropBlur")
     private val defaultKey = Any()
     private val renderNodeAlphaSupported = BackgroundBlurDrawable.supportsRenderNodeAlpha()
+    private val liquidGlassSupported = BackgroundBlurDrawable.supportsLiquidGlass()
     private val drawables = LinkedHashMap<Any, BackgroundBlurDrawable>()
     private val drawableAlphaStates = LinkedHashMap<Any, DrawableAlphaState>()
     private val resolvedDrawableAlphas = LinkedHashMap<Any, Int>()
@@ -146,8 +148,12 @@ class AxViewBackdropBlur @JvmOverloads constructor(
     private var sourceBlurDirty = true
     private var sourceBlurSnapshot = false
     private var recordedSourceState = SourceRecord()
+    private var sourceBlurOutset = 0
     private var sourceBlurEffect: RenderEffect? = null
     private var sourceBlurEffectRadius = -1f
+    private var sourceLiquidShader: RuntimeShader? = null
+    private var sourceLiquidRenderEffect: RenderEffect? = null
+    private var sourceLiquidEffectKey = SourceLiquidEffectKey()
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
         if (enabled) {
             val stateChanged = hasTrackedStateChanged()
@@ -226,6 +232,7 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         if (this.rim == rim) return
         this.rim = rim
         if (!rim.enabled) rimPainters.clear()
+        if (!sourceBlurSnapshot) sourceBlurDirty = true
         invalidateHost()
     }
 
@@ -243,6 +250,12 @@ class AxViewBackdropBlur @JvmOverloads constructor(
     fun getResolvedRim(): AxBlurRim = if (applyGlobalCustomization && applyGlobalRim) {
         customizationState.resolveRim(rim)
     } else rim
+
+    private fun resolveLiquidGlassRim(): AxBlurRim = if (applyGlobalCustomization) {
+        customizationState.resolveRim(rim)
+    } else rim
+
+    fun isLiquidGlassActive(): Boolean = resolveLiquidGlassRim().isLiquidGlass
 
     fun setDrawRimWithBlur(enabled: Boolean) {
         if (drawRimWithBlur == enabled) return
@@ -320,6 +333,10 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         customizationState = customization.state
         updateOverlayColor()
         applyBlurSettings()
+        if (!sourceBlurSnapshot) sourceBlurDirty = true
+        if (blurRadiusPx == 0f && !isTintOverrideEnabled() && !isLiquidGlassActive()) {
+            if (sourceBlurSnapshot) clearCrossWindowBlur() else clear()
+        }
         onCustomizationChanged?.run()
         invalidateHost()
     }
@@ -854,6 +871,20 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         val blurDrawable = blurDrawableFor(key) ?: return false
         blurDrawable.setVisible(true, false)
         blurDrawable.setBlurRadius(blurRadiusPx.roundToInt())
+        if (liquidGlassSupported) {
+            val liquidRim = resolveLiquidGlassRim()
+            if (liquidRim.isLiquidGlass) {
+                val density = view.resources.displayMetrics.density
+                blurDrawable.setLiquidGlass(
+                    liquidRim.resolveLiquidRefractionPx(density),
+                    liquidRim.resolveLiquidBevelWidthPx(density),
+                    liquidRim.resolveLiquidChroma(),
+                    liquidRim.resolveLiquidEdgePower(),
+                )
+            } else {
+                blurDrawable.setLiquidGlass(0f, 0f, 0f, 0f)
+            }
+        }
         blurDrawable.alpha = alpha
         resolvedDrawableAlphas[key] = alpha
         blurDrawable.setColor(
@@ -896,7 +927,9 @@ class AxViewBackdropBlur @JvmOverloads constructor(
             return false
         }
         if (shouldRecordSource(source) && !recordSource(source)) return false
-        sourceBlurNode.setRenderEffect(resolveSourceBlurEffect())
+        sourceBlurNode.setRenderEffect(
+            resolveSourceRenderEffect(left, top, right, bottom, cornerRadii, cornerRadius),
+        )
         sourceBlurNode.alpha = if (sourceView == null) source.visualAlpha() else 1f
         val save = if (alpha < 255) {
             canvas.saveLayerAlpha(
@@ -943,7 +976,15 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         trackView(source)
         clearSourceContentViews()
         sourceBlurSnapshot = false
-        val outset = blurRadiusPx.roundToInt().coerceAtLeast(0)
+        val liquidOutset = if (isLiquidGlassActive()) {
+            resolveLiquidGlassRim()
+                .resolveLiquidRefractionPx(view.resources.displayMetrics.density)
+                .roundToInt()
+        } else {
+            0
+        }
+        val outset = max(blurRadiusPx.roundToInt(), liquidOutset).coerceAtLeast(0)
+        sourceBlurOutset = outset
         val width = sourceLocalWidth.takeIf { it > 0 } ?: view.width
         val height = sourceLocalHeight.takeIf { it > 0 } ?: view.height
         val nodeWidth = width + outset * 2
@@ -1125,6 +1166,59 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         canvas.restoreToCount(save)
     }
 
+    private fun resolveSourceRenderEffect(
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        cornerRadii: FloatArray?,
+        cornerRadius: Float,
+    ): RenderEffect? {
+        val blur = resolveSourceBlurEffect()
+        val liquidRim = resolveLiquidGlassRim()
+        if (sourceBlurSnapshot || !liquidRim.isLiquidGlass) return blur
+        val shader = sourceLiquidShader ?: try {
+            RuntimeShader(SOURCE_LIQUID_GLASS_AGSL).also { sourceLiquidShader = it }
+        } catch (_: RuntimeException) {
+            return blur
+        }
+        val density = view.resources.displayMetrics.density
+        val bevelPx = liquidRim.resolveLiquidBevelWidthPx(density)
+        val refractionPx = liquidRim.resolveLiquidRefractionPx(density)
+        if (refractionPx <= 0f || bevelPx <= 0f) return blur
+        val outset = sourceBlurOutset.toFloat()
+        val tl = if (cornerRadii != null && cornerRadii.size >= 8) cornerRadii.cornerRadiusAt(0) else cornerRadius
+        val tr = if (cornerRadii != null && cornerRadii.size >= 8) cornerRadii.cornerRadiusAt(2) else cornerRadius
+        val br = if (cornerRadii != null && cornerRadii.size >= 8) cornerRadii.cornerRadiusAt(4) else cornerRadius
+        val bl = if (cornerRadii != null && cornerRadii.size >= 8) cornerRadii.cornerRadiusAt(6) else cornerRadius
+        val rLeft = left + outset
+        val rTop = top + outset
+        val rRight = right + outset
+        val rBottom = bottom + outset
+        val chroma = liquidRim.resolveLiquidChroma()
+        val edgePow = liquidRim.resolveLiquidEdgePower()
+        val key = SourceLiquidEffectKey(
+            rLeft, rTop, rRight, rBottom, tl, tr, br, bl,
+            bevelPx, refractionPx, chroma, edgePow,
+            if (blur != null) blurRadiusPx else 0f,
+        )
+        val cached = sourceLiquidRenderEffect
+        if (cached != null && sourceLiquidEffectKey == key) {
+            return cached
+        }
+        shader.setFloatUniform("uRect", rLeft, rTop, rRight, rBottom)
+        shader.setFloatUniform("uCornerRadii", tl, tr, br, bl)
+        shader.setFloatUniform("uBevelWidth", bevelPx)
+        shader.setFloatUniform("uRefraction", refractionPx)
+        shader.setFloatUniform("uChromatic", chroma)
+        shader.setFloatUniform("uEdgePow", edgePow)
+        val liquidEffect = RenderEffect.createRuntimeShaderEffect(shader, "uContent")
+        return (if (blur != null) RenderEffect.createChainEffect(liquidEffect, blur) else liquidEffect).also {
+            sourceLiquidRenderEffect = it
+            sourceLiquidEffectKey = key
+        }
+    }
+
     private fun resolveSourceBlurEffect(): RenderEffect? {
         if (blurRadiusPx <= 0f) return null
         val cached = sourceBlurEffect
@@ -1183,7 +1277,7 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         return enabled &&
             (!useSettingsBlurRadius || globalBlurEnabled) &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            (blurRadiusPx.roundToInt() > 0 || isTintOverrideEnabled()) &&
+            (blurRadiusPx.roundToInt() > 0 || isTintOverrideEnabled() || isLiquidGlassActive()) &&
             canvas.isHardwareAccelerated &&
             hasRequiredWindowFocus() &&
             left < right &&
@@ -1325,7 +1419,7 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         return enabled &&
             (!useSettingsBlurRadius || globalBlurEnabled) &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            (blurRadiusPx.roundToInt() > 0 || isTintOverrideEnabled())
+            (blurRadiusPx.roundToInt() > 0 || isTintOverrideEnabled() || isLiquidGlassActive())
     }
 
     private fun hasTrackedStateChanged(): Boolean {
@@ -1552,8 +1646,9 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         if (blurRadiusPx == coerced) return
         blurRadiusPx = coerced
         sourceBlurEffect = null
+        sourceLiquidRenderEffect = null
         if (!sourceBlurSnapshot) discardSourceBlur()
-        if (coerced == 0f) {
+        if (coerced == 0f && !isTintOverrideEnabled() && !isLiquidGlassActive()) {
             if (sourceBlurSnapshot) clearCrossWindowBlur() else clear()
             return
         }
@@ -1656,6 +1751,7 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         drawable.setColor(Color.TRANSPARENT)
         drawable.setBounds(0, 0, 0, 0)
         drawable.setVisible(false, false)
+        if (liquidGlassSupported) drawable.setLiquidGlass(0f, 0f, 0f, 0f)
         drawable.setBlurRadius(0)
     }
 
@@ -1705,6 +1801,22 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         val viewHeight: Int = -1,
         val sourceWidth: Int = -1,
         val sourceHeight: Int = -1,
+    )
+
+    private data class SourceLiquidEffectKey(
+        val left: Float = Float.NaN,
+        val top: Float = Float.NaN,
+        val right: Float = Float.NaN,
+        val bottom: Float = Float.NaN,
+        val tl: Float = Float.NaN,
+        val tr: Float = Float.NaN,
+        val br: Float = Float.NaN,
+        val bl: Float = Float.NaN,
+        val bevel: Float = Float.NaN,
+        val refraction: Float = Float.NaN,
+        val chroma: Float = Float.NaN,
+        val edgePow: Float = Float.NaN,
+        val blurRadius: Float = Float.NaN,
     )
 
     private inner class ViewFrameState {
@@ -1804,4 +1916,70 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         val scrollY: Int = Int.MIN_VALUE,
         val childCount: Int = -1,
     )
+
+    companion object {
+        private const val SOURCE_LIQUID_GLASS_AGSL =
+            """
+            uniform shader uContent;
+            uniform float4 uRect;
+            uniform float4 uCornerRadii;
+            uniform float uBevelWidth;
+            uniform float uRefraction;
+            uniform float uChromatic;
+            uniform float uEdgePow;
+
+            float boxSdf(float2 p, float2 b, float r) {
+                float2 d = abs(p) - b + r;
+                return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - r;
+            }
+
+            float rawSdf(float2 p, float2 b) {
+                float r = (p.y < 0.0)
+                    ? ((p.x < 0.0) ? uCornerRadii.x : uCornerRadii.y)
+                    : ((p.x < 0.0) ? uCornerRadii.w : uCornerRadii.z);
+                r = clamp(r, 0.0, min(b.x, b.y));
+                return boxSdf(p, b, r);
+            }
+
+            half4 main(float2 xy) {
+                float2 size = uRect.zw - uRect.xy;
+                if (size.x <= 0.0 || size.y <= 0.0) return uContent.eval(xy);
+                float2 halfSize = size * 0.5;
+                float minHalf = min(halfSize.x, halfSize.y);
+                if (minHalf <= 1.0 || uRefraction <= 0.001) return uContent.eval(xy);
+                float2 pos = (xy - uRect.xy) - halfSize;
+                float edge = min(max(uBevelWidth, 1.0), minHalf);
+                float d = rawSdf(pos, halfSize);
+                float distIn = max(-d, 0.0);
+                if (distIn >= edge) return uContent.eval(xy);
+
+                float eps = 1.5;
+                float gx = rawSdf(pos + float2(eps, 0.0), halfSize)
+                         - rawSdf(pos - float2(eps, 0.0), halfSize);
+                float gy = rawSdf(pos + float2(0.0, eps), halfSize)
+                         - rawSdf(pos - float2(0.0, eps), halfSize);
+                float2 grad = float2(gx, gy);
+                float gradLen = length(grad);
+                float2 normal = gradLen > 0.0001 ? grad / gradLen : float2(0.0, 0.0);
+
+                float u = clamp(1.0 - distIn / edge, 0.0, 1.0);
+                float smoothU = u * u * (3.0 - 2.0 * u);
+                float curve = pow(max(u, 0.0001), max(uEdgePow, 0.5)) * smoothU;
+                float edgeScale = edge / max(uBevelWidth, 1.0);
+                float disp = uRefraction * edgeScale * curve;
+                float2 offset = -normal * disp;
+
+                half4 sampleG = uContent.eval(xy + offset);
+                half3 color = sampleG.rgb;
+                if (uChromatic > 0.001) {
+                    float chromaShift = clamp(uChromatic, 0.0, 1.0) * 0.42;
+                    color.r = uContent.eval(xy + offset * (1.0 - chromaShift)).r;
+                    color.b = uContent.eval(xy + offset * (1.0 + chromaShift)).b;
+                }
+                float fresnel = pow(max(u, 0.0001), 3.0) * smoothU;
+                color = clamp(color * half(1.0 + fresnel * 0.08), half3(0.0), half3(1.0));
+                return half4(color, sampleG.a);
+            }
+            """
+    }
 }
