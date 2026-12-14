@@ -45,9 +45,19 @@ data class AxBackdropBlurSettingsSpec internal constructor(
             enabledSettingsType = SettingsType.SYSTEM,
         )
 
+        private val POWER_MENU = SYSTEM.copy(
+            enabledKey = Settings.System.POWER_MENU_BLUR_ENABLED,
+            enabledSettingsType = SettingsType.SYSTEM,
+        )
+
         @JvmStatic
         fun dialog(): AxBackdropBlurSettingsSpec {
             return DIALOG
+        }
+
+        @JvmStatic
+        fun powerMenu(): AxBackdropBlurSettingsSpec {
+            return POWER_MENU
         }
 
         @JvmStatic

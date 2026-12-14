@@ -192,7 +192,8 @@ fun Modifier.axBlurBackground(
 ): Modifier {
     val density = LocalDensity.current
     val view = LocalView.current
-    val blurEnabled = LocalAxBlurEnabled.current && enabled
+    val specBlurEnabled = rememberAxBlurEnabled(settingsSpec)
+    val blurEnabled = LocalAxBlurEnabled.current && enabled && specBlurEnabled
     val blur = remember(view, settingsSpec) {
         AxViewBackdropBlur(view).apply {
             useSettings(settingsSpec)
@@ -321,7 +322,7 @@ fun Modifier.axBlurBackground(
         }
         drawContent()
     }.axBlurRim(
-        rim = overrides.resolveRim(rim),
+        rim = if (blurEnabled) overrides.resolveRim(rim) else AxBlurRim.None,
         shape = shape ?: if (cornerRadius.isSpecified) RoundedCornerShape(cornerRadius) else RoundedCornerShape(50),
     )
 }

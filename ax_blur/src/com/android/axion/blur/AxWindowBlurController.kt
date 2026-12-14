@@ -45,7 +45,7 @@ class AxWindowBlurController @JvmOverloads constructor(
     private val blurBehind: Boolean = false,
     private val blurBehindRadiusScale: Float = DEFAULT_BLUR_BEHIND_RADIUS_SCALE,
     private val surfaceAlpha: Int = DEFAULT_SURFACE_ALPHA,
-    settingsSpec: AxBackdropBlurSettingsSpec = AxBackdropBlurSettingsSpec.system(),
+    private val settingsSpec: AxBackdropBlurSettingsSpec = AxBackdropBlurSettingsSpec.system(),
 ) {
     private val context = context ?: window.context
     private val blurInteractor = AxBackdropBlurInteractor(this.context, settingsSpec)
@@ -168,7 +168,11 @@ class AxWindowBlurController @JvmOverloads constructor(
         } else {
             0
         }
-        val resolvedRim = settings.customization.resolveRim(rim)
+        val resolvedRim = if (settings.enabled && blurSupported) {
+            settings.customization.resolveRim(rim)
+        } else {
+            AxBlurRim.None
+        }
         updateSurfaceChangeObserver(started && (settings.customization.tintEnabled || resolvedRim.enabled) && surfaces.isNotEmpty())
         val alpha = if (supportedRadius > 0) surfaceAlpha.sanitizedAlpha() else 255
         applyWindowBlur(supportedRadius, settings.customization.radiusEnabled)
@@ -508,8 +512,12 @@ class AxWindowBlurController @JvmOverloads constructor(
 
         @JvmStatic
         @JvmOverloads
-        fun applyBlurBehind(window: Window?, context: Context? = null) {
-            apply(window, context, true, 1f)
+        fun applyBlurBehind(
+            window: Window?,
+            context: Context? = null,
+            settingsSpec: AxBackdropBlurSettingsSpec = AxBackdropBlurSettingsSpec.system(),
+        ) {
+            apply(window, context, true, 1f, DEFAULT_SURFACE_ALPHA, settingsSpec)
         }
 
         @JvmStatic
@@ -520,18 +528,21 @@ class AxWindowBlurController @JvmOverloads constructor(
             blurBehind: Boolean = false,
             blurBehindRadiusScale: Float = DEFAULT_BLUR_BEHIND_RADIUS_SCALE,
             surfaceAlpha: Int = DEFAULT_SURFACE_ALPHA,
+            settingsSpec: AxBackdropBlurSettingsSpec = AxBackdropBlurSettingsSpec.system(),
         ) {
             if (window == null) return
             val decor = window.decorView
             val existing = decor.getTag(R.id.ax_window_blur_applied_controller) as? AxWindowBlurController
             val controller = if (existing != null && existing.blurBehind == blurBehind &&
-                existing.blurBehindRadiusScale == blurBehindRadiusScale && existing.surfaceAlpha == surfaceAlpha
+                existing.blurBehindRadiusScale == blurBehindRadiusScale &&
+                existing.surfaceAlpha == surfaceAlpha &&
+                existing.settingsSpec == settingsSpec
             ) {
                 existing
             } else {
                 existing?.detach()
                 AxWindowBlurController(
-                    window, context, blurBehind, blurBehindRadiusScale, surfaceAlpha,
+                    window, context, blurBehind, blurBehindRadiusScale, surfaceAlpha, settingsSpec,
                 ).also { controller ->
                     decor.setTag(R.id.ax_window_blur_applied_controller, controller)
                     decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
