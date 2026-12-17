@@ -1,6 +1,7 @@
 package com.android.server.wm;
 
 import static android.app.ActivityTaskManager.INVALID_TASK_ID;
+import static android.app.WindowConfiguration.WINDOWING_MODE_MULTI_WINDOW;
 import static android.app.AxSandboxManager.AppLockState.LOCKED;
 import static android.app.AxSandboxManager.AppLockState.NONE;
 import static android.app.AxSandboxManager.AppLockState.UNLOCKED;
@@ -517,7 +518,7 @@ public class AppLockService {
             target.finishIfPossible(reason, false);
             return;
         }
-        if (task.getDisplayId() != Display.DEFAULT_DISPLAY) {
+        if (task.getDisplayId() != Display.DEFAULT_DISPLAY || isInFloatingRoot(task)) {
             // A floating window on a secondary display has no home task behind it, and its owner
             // (e.g. LMOFreeform) only tears the window down once the task is gone. Closing the app
             // is what the user expects instead of leaving an empty black window behind.
@@ -533,6 +534,15 @@ public class AppLockService {
         if (displayArea != null) {
             displayArea.moveHomeRootTaskToFront(reason);
         }
+    }
+
+    private static final String LMO_FREEFORM_ROOT_NAME = "LmoFreeform";
+
+    private static boolean isInFloatingRoot(Task task) {
+        final Task rootTask = task.getRootTask();
+        return rootTask != null && rootTask != task && rootTask.mCreatedByOrganizer
+                && rootTask.getWindowingMode() == WINDOWING_MODE_MULTI_WINDOW
+                && LMO_FREEFORM_ROOT_NAME.equals(rootTask.mName);
     }
 
     /**
