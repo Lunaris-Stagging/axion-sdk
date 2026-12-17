@@ -117,7 +117,7 @@ constructor(
 
     fun resolveLiquidRefractionPx(density: Float): Float =
         if (isLiquidGlass && density.isFinite() && density > 0f) {
-            liquidBevelWidthDp * density * liquidRefraction * 0.65f
+            liquidBevelWidthDp * density * liquidRefraction * 2f
         } else {
             0f
         }
@@ -132,7 +132,7 @@ constructor(
     fun resolveLiquidChroma(): Float = if (isLiquidGlass) liquidChroma else 0f
 
     fun resolveLiquidEdgePower(): Float =
-        if (isLiquidGlass) maxOf(0.8f, glassEdgePower * 0.75f) else 0f
+        if (isLiquidGlass) (glassEdgePower * 2f / 3f).coerceIn(1f, 6f) else 0f
 
     companion object {
         const val STYLE_CLASSIC = 0

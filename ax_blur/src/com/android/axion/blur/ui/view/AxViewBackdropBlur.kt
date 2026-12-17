@@ -977,14 +977,7 @@ class AxViewBackdropBlur @JvmOverloads constructor(
         trackView(source)
         clearSourceContentViews()
         sourceBlurSnapshot = false
-        val liquidOutset = if (isLiquidGlassActive()) {
-            resolveLiquidGlassRim()
-                .resolveLiquidRefractionPx(view.resources.displayMetrics.density)
-                .roundToInt()
-        } else {
-            0
-        }
-        val outset = max(blurRadiusPx.roundToInt(), liquidOutset).coerceAtLeast(0)
+        val outset = blurRadiusPx.roundToInt().coerceAtLeast(0)
         sourceBlurOutset = outset
         val width = sourceLocalWidth.takeIf { it > 0 } ?: view.width
         val height = sourceLocalHeight.takeIf { it > 0 } ?: view.height
@@ -1995,57 +1988,51 @@ class AxViewBackdropBlur @JvmOverloads constructor(
             uniform float uChromatic;
             uniform float uEdgePow;
 
-            float boxSdf(float2 p, float2 b, float r) {
-                float2 d = abs(p) - b + r;
-                return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - r;
-            }
-
-            float rawSdf(float2 p, float2 b) {
-                float r = (p.y < 0.0)
-                    ? ((p.x < 0.0) ? uCornerRadii.x : uCornerRadii.y)
-                    : ((p.x < 0.0) ? uCornerRadii.w : uCornerRadii.z);
-                r = clamp(r, 0.0, min(b.x, b.y));
-                return boxSdf(p, b, r);
+            half4 disperse(float2 at, float2 split) {
+                half4 p0 = uContent.eval(at + split);
+                half4 p1 = uContent.eval(at + split * 0.6667);
+                half4 p2 = uContent.eval(at + split * 0.3333);
+                half4 p3 = uContent.eval(at);
+                half4 p4 = uContent.eval(at - split * 0.3333);
+                half4 p5 = uContent.eval(at - split * 0.6667);
+                half4 p6 = uContent.eval(at - split);
+                return half4((p0.r + p1.r + p2.r) / 3.5 + p6.r / 7.0,
+                             p1.g / 7.0 + (p2.g + p3.g + p4.g) / 3.5,
+                             (p4.b + p5.b + p6.b) / 3.0,
+                             (p0.a + p1.a + p2.a + p3.a + p4.a + p5.a + p6.a) / 7.0);
             }
 
             half4 main(float2 xy) {
-                float2 size = uRect.zw - uRect.xy;
-                if (size.x <= 0.0 || size.y <= 0.0) return uContent.eval(xy);
-                float2 halfSize = size * 0.5;
-                float minHalf = min(halfSize.x, halfSize.y);
-                if (minHalf <= 1.0 || uRefraction <= 0.001) return uContent.eval(xy);
-                float2 pos = (xy - uRect.xy) - halfSize;
-                float edge = min(max(uBevelWidth, 1.0), minHalf);
-                float d = rawSdf(pos, halfSize);
-                float distIn = max(-d, 0.0);
-                if (distIn >= edge) return uContent.eval(xy);
-
-                float eps = 1.5;
-                float gx = rawSdf(pos + float2(eps, 0.0), halfSize)
-                         - rawSdf(pos - float2(eps, 0.0), halfSize);
-                float gy = rawSdf(pos + float2(0.0, eps), halfSize)
-                         - rawSdf(pos - float2(0.0, eps), halfSize);
-                float2 grad = float2(gx, gy);
-                float gradLen = length(grad);
-                float2 normal = gradLen > 0.0001 ? grad / gradLen : float2(0.0, 0.0);
-
-                float u = clamp(1.0 - distIn / edge, 0.0, 1.0);
-                float smoothU = u * u * (3.0 - 2.0 * u);
-                float curve = pow(max(u, 0.0001), max(uEdgePow, 0.5)) * smoothU;
-                float edgeScale = edge / max(uBevelWidth, 1.0);
-                float disp = uRefraction * edgeScale * curve;
-                float2 offset = -normal * disp;
-
-                half4 sampleG = uContent.eval(xy + offset);
-                half3 color = sampleG.rgb;
-                if (uChromatic > 0.001) {
-                    float chromaShift = clamp(uChromatic, 0.0, 1.0) * 0.42;
-                    color.r = uContent.eval(xy + offset * (1.0 - chromaShift)).r;
-                    color.b = uContent.eval(xy + offset * (1.0 + chromaShift)).b;
+                float2 hs = (uRect.zw - uRect.xy) * 0.5;
+                float2 c = xy - uRect.xy - hs;
+                float minHalf = max(min(hs.x, hs.y), 0.0);
+                float r = c.y < 0.0 ? (c.x < 0.0 ? uCornerRadii.x : uCornerRadii.y)
+                                    : (c.x < 0.0 ? uCornerRadii.w : uCornerRadii.z);
+                r = clamp(r, 0.0, minHalf);
+                float2 k = abs(c) - hs + r;
+                float sd = length(max(k, 0.0)) + min(max(k.x, k.y), 0.0) - r;
+                if (sd > 0.5) return uContent.eval(xy);
+                float h = min(uBevelWidth, minHalf * 0.5);
+                half4 color;
+                if (h < 1.0 || -sd >= h) {
+                    color = uContent.eval(xy);
+                } else {
+                    float x = clamp(1.0 + min(sd, 0.0) / h, 0.0, 1.0);
+                    float bend = 1.0 - pow(max(1.0 - pow(x, uEdgePow), 0.0), 1.0 / uEdgePow);
+                    float2 q = abs(c) - hs + min(r * 1.5, minHalf);
+                    float2 n = (q.x >= 0.0 || q.y >= 0.0)
+                        ? normalize(max(q, 0.0) + 0.0001)
+                        : (q.x >= q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+                    n *= float2(c.x < 0.0 ? -1.0 : 1.0, c.y < 0.0 ? -1.0 : 1.0);
+                    float2 dir = normalize(n + c / max(length(c), 0.001));
+                    float disp = min(bend * uRefraction * h / uBevelWidth, minHalf + min(sd, 0.0));
+                    float2 at = xy - dir * disp;
+                    float spread = bend * uChromatic * 0.3 * h;
+                    color = spread > 0.5 ? disperse(at, dir * spread) : uContent.eval(at);
                 }
-                float fresnel = pow(max(u, 0.0001), 3.0) * smoothU;
-                color = clamp(color * half(1.0 + fresnel * 0.08), half3(0.0), half3(1.0));
-                return half4(color, sampleG.a);
+                half luma = dot(color.rgb, half3(0.2126, 0.7152, 0.0722));
+                color.rgb = clamp(mix(half3(luma), color.rgb, half(1.5)), half3(0.0), half3(color.a));
+                return color;
             }
             """
     }

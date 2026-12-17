@@ -16,6 +16,7 @@
 
 package com.android.axion.blur.ui.view
 
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -200,7 +201,9 @@ internal class AxBlurRimPainter {
         clampedAlpha: Int,
         colorFilter: ColorFilter?,
     ): Boolean {
-        val shader = directionalShader.get() ?: return false
+        val isLiquid = style.style == AxBlurRim.STYLE_LIQUID_GLASS
+        val shader =
+            (if (isLiquid) liquidHighlightShader.get() else directionalShader.get()) ?: return false
         val tl = if (radii != null) (radii[0] + radii[1]) * 0.5f else radius
         val tr = if (radii != null) (radii[2] + radii[3]) * 0.5f else radius
         val br = if (radii != null) (radii[4] + radii[5]) * 0.5f else radius
@@ -208,7 +211,6 @@ internal class AxBlurRimPainter {
         val rad = Math.toRadians(style.lightAngleDeg.toDouble())
         val dirX = cos(rad).toFloat()
         val dirY = sin(rad).toFloat()
-        val isLiquid = style.style == AxBlurRim.STYLE_LIQUID_GLASS
         val edgePx = resolveDirectionalEdgePx(style, density)
         val edgePow = resolveDirectionalEdgePow(style)
         val totalAlpha = (Color.alpha(style.color) / 255f) * style.strength * (clampedAlpha / 255f)
@@ -223,22 +225,38 @@ internal class AxBlurRimPainter {
             Color.blue(style.color) / 255f,
             1f,
         )
-        shader.setFloatUniform("uAlpha", totalAlpha)
-        shader.setFloatUniform("uShapeEdgePx", edgePx)
-        shader.setFloatUniform("uShapeEdgePow", edgePow)
-        shader.setFloatUniform("uDirectionalLightDirection", dirX, dirY, DIRECTIONAL_LIGHT_Z)
-        shader.setFloatUniform("uDirectionalLightIntensity", max(0f, style.lightIntensity))
-        shader.setFloatUniform(
-            "uDirectionalLightOppositeIntensity",
-            max(0f, style.oppositeLightIntensity),
-        )
-        shader.setFloatUniform("uDirectionalLightAngleRange", max(0.05f, style.lightAngleRange))
-        shader.setFloatUniform(
-            "uChromaStrength",
-            if (isLiquid) style.liquidChroma.coerceIn(0f, 1f) else 0f,
-        )
+        if (isLiquid) {
+            val widthPx = resolveLiquidHighlightWidthDp(style) * density
+            shader.setFloatUniform("uAlpha", totalAlpha * LIQUID_HIGHLIGHT_ALPHA)
+            shader.setFloatUniform("uWidth", widthPx)
+            shader.setFloatUniform("uSoftness", widthPx * LIQUID_HIGHLIGHT_SOFTNESS)
+            shader.setFloatUniform("uLightDir", dirX, -dirY)
+            shader.setFloatUniform(
+                "uFalloff",
+                (1.4f / max(0.05f, style.lightAngleRange)).coerceIn(1f, 8f),
+            )
+            shader.setFloatUniform("uLightIntensity", (style.lightIntensity / 1.8f).coerceIn(0f, 2f))
+            shader.setFloatUniform(
+                "uOppositeIntensity",
+                (style.oppositeLightIntensity / 1.8f).coerceIn(0f, 2f),
+            )
+            shader.setFloatUniform("uChromaStrength", style.liquidChroma.coerceIn(0f, 1f))
+        } else {
+            shader.setFloatUniform("uAlpha", totalAlpha)
+            shader.setFloatUniform("uShapeEdgePx", edgePx)
+            shader.setFloatUniform("uShapeEdgePow", edgePow)
+            shader.setFloatUniform("uDirectionalLightDirection", dirX, dirY, DIRECTIONAL_LIGHT_Z)
+            shader.setFloatUniform("uDirectionalLightIntensity", max(0f, style.lightIntensity))
+            shader.setFloatUniform(
+                "uDirectionalLightOppositeIntensity",
+                max(0f, style.oppositeLightIntensity),
+            )
+            shader.setFloatUniform("uDirectionalLightAngleRange", max(0.05f, style.lightAngleRange))
+            shader.setFloatUniform("uChromaStrength", 0f)
+        }
 
         shaderPaint.shader = shader
+        shaderPaint.blendMode = if (isLiquid) BlendMode.PLUS else null
         shaderPaint.colorFilter = colorFilter
         shaderPaint.alpha = 255
         val halfMin = min(right - left, bottom - top) * 0.5f
@@ -356,9 +374,15 @@ internal class AxBlurRimPainter {
         return result
     }
 
+    private fun resolveLiquidHighlightWidthDp(style: AxBlurRim): Float =
+        (style.glassEdgeWidthDp / 8f).coerceIn(0.5f, 3f)
+
     private fun resolveDirectionalEdgePx(style: AxBlurRim, density: Float): Float =
         if (style.style == AxBlurRim.STYLE_LIQUID_GLASS) {
-            max(1.5f, min(style.glassEdgeWidthDp * 0.45f, 4.5f) * density)
+            max(
+                1.5f,
+                resolveLiquidHighlightWidthDp(style) * (1f + LIQUID_HIGHLIGHT_SOFTNESS) * density + 1f,
+            )
         } else {
             max(1f, style.glassEdgeWidthDp * density)
         }
@@ -676,6 +700,19 @@ internal class AxBlurRimPainter {
             floatArrayOf(0f, 0.04f, 0.10f, 0.20f, 0.35f, 0.55f, 0.80f, 1f)
         private const val DIRECTIONAL_LIGHT_Z = -0.05f
 
+        private const val LIQUID_HIGHLIGHT_ALPHA = 0.72f
+        private const val LIQUID_HIGHLIGHT_SOFTNESS = 0.6f
+
+        private val liquidHighlightShader =
+            object : ThreadLocal<RuntimeShader?>() {
+                override fun initialValue(): RuntimeShader? =
+                    try {
+                        RuntimeShader(LIQUID_HIGHLIGHT_AGSL)
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+            }
+
         private val directionalShader =
             object : ThreadLocal<RuntimeShader?>() {
                 override fun initialValue(): RuntimeShader? =
@@ -685,6 +722,55 @@ internal class AxBlurRimPainter {
                         null
                     }
             }
+
+        private const val LIQUID_HIGHLIGHT_AGSL =
+            """
+            uniform float4 uRect;
+            uniform float4 uCornerRadii;
+            uniform float4 uRimColor;
+            uniform float uAlpha;
+            uniform float uWidth;
+            uniform float uSoftness;
+            uniform float2 uLightDir;
+            uniform float uFalloff;
+            uniform float uLightIntensity;
+            uniform float uOppositeIntensity;
+            uniform float uChromaStrength;
+
+            half4 main(float2 xy) {
+                float2 hs = (uRect.zw - uRect.xy) * 0.5;
+                float2 c = xy - uRect.xy - hs;
+                float minHalf = max(min(hs.x, hs.y), 0.0);
+                if (minHalf <= 0.5) return half4(0.0);
+                float r = c.y < 0.0 ? (c.x < 0.0 ? uCornerRadii.x : uCornerRadii.y)
+                                    : (c.x < 0.0 ? uCornerRadii.w : uCornerRadii.z);
+                r = clamp(r, 0.0, minHalf);
+                float2 k = abs(c) - hs + r;
+                float sd = length(max(k, 0.0)) + min(max(k.x, k.y), 0.0) - r;
+                float band = clamp(0.5 - sd, 0.0, 1.0)
+                        * (1.0 - smoothstep(uWidth, uWidth + uSoftness, -sd));
+                if (band <= 0.0) return half4(0.0);
+                float2 q = abs(c) - hs + min(r * 1.5, minHalf);
+                float2 n = (q.x >= 0.0 || q.y >= 0.0)
+                        ? normalize(max(q, 0.0) + 0.0001)
+                        : (q.x >= q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+                n *= float2(c.x < 0.0 ? -1.0 : 1.0, c.y < 0.0 ? -1.0 : 1.0);
+                float d = dot(n, uLightDir);
+                float lit = uLightIntensity * pow(max(d, 0.0), uFalloff)
+                        + uOppositeIntensity * pow(max(-d, 0.0), uFalloff);
+                half a = half(clamp(lit * band * uAlpha, 0.0, 1.0));
+                half3 rgb = half3(uRimColor.rgb);
+                if (uChromaStrength > 0.001) {
+                    half phase = half(n.x * 0.75 - n.y * 0.75);
+                    half3 prism = half3(half(1.0) + phase * half(0.28),
+                            half(1.0) + (half(1.0) - abs(phase)) * half(0.08),
+                            half(1.0) - phase * half(0.28));
+                    rgb = clamp(mix(rgb, rgb * prism, half(uChromaStrength) * half(0.55)),
+                            half3(0.0), half3(1.0));
+                }
+                return half4(rgb * a, a);
+            }
+            """
 
         private const val DIRECTIONAL_GLASS_AGSL =
             """
