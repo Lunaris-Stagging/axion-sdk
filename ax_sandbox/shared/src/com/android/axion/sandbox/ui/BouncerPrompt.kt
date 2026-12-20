@@ -105,36 +105,22 @@ fun ZoomFadeContainer(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val scale = remember { Animatable(0.92f) }
-    val alpha = remember { Animatable(0f) }
+    val scale = remember { Animatable(1f) }
+    val alpha = remember { Animatable(1f) }
 
     LaunchedEffect(isExiting) {
-        if (isExiting) {
-            launch {
-                scale.animateTo(
-                    targetValue = 0.92f,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutLinearInEasing)
-                )
-            }
-            launch {
-                alpha.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing)
-                )
-            }
-        } else {
-            launch {
-                scale.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
-                )
-            }
-            launch {
-                alpha.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
-                )
-            }
+        if (!isExiting) return@LaunchedEffect
+        launch {
+            scale.animateTo(
+                targetValue = 0.92f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutLinearInEasing)
+            )
+        }
+        launch {
+            alpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing)
+            )
         }
     }
 

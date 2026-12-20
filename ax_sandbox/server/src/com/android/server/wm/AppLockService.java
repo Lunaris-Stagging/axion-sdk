@@ -982,7 +982,10 @@ public class AppLockService {
             PackageManager pm = (mContext != null) ? mContext.getPackageManager() : null;
             if (pm != null) {
                 try {
-                    if (pm.resolveActivity(appLockerIntent, PackageManager.MATCH_DEFAULT_ONLY) != null) {
+                    final int flags = PackageManager.MATCH_DEFAULT_ONLY
+                            | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                            | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+                    if (pm.resolveActivity(appLockerIntent, flags) != null) {
                         mConfirmIntent = appLockerIntent;
                         return mConfirmIntent;
                     }

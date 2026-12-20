@@ -84,11 +84,14 @@ fun PatternScreen(
     val errorTooShort = stringResource(R.string.pattern_error_too_short)
 
     val dotScalingAnimatables = remember { List(9) { Animatable(1f) } }
-    val dotAppearFadeAnimatables = remember { List(9) { Animatable(0f) } }
-    val dotAppearOffsetAnimatables = remember { List(9) { Animatable(0f) } }
+    val initialAppear = if (isSetup) 0f else 1f
+    val dotAppearFadeAnimatables = remember { List(9) { Animatable(initialAppear) } }
+    val dotAppearOffsetAnimatables = remember { List(9) { Animatable(initialAppear) } }
 
     LaunchedEffect(Unit) {
-        showPatternEntryAnimation(dotAppearFadeAnimatables, dotAppearOffsetAnimatables)
+        if (isSetup) {
+            showPatternEntryAnimation(dotAppearFadeAnimatables, dotAppearOffsetAnimatables)
+        }
     }
 
     LaunchedEffect(confirmPattern) {

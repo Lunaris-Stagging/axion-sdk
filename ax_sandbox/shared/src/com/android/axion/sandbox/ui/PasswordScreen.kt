@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -45,12 +46,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.android.axion.sandbox.security.SandboxSecurityManager.BiometricType
 import com.android.axion.sandbox.security.SandboxSecurityManager.BiometricType.FACE
@@ -85,8 +88,11 @@ fun PasswordScreen(
     val errorMismatch = stringResource(R.string.password_error_mismatch)
     val errorIncorrect = stringResource(R.string.password_error_incorrect)
 
+    val windowInfo = LocalWindowInfo.current
+
     LaunchedEffect(requestInitialFocus) {
         if (!requestInitialFocus) return@LaunchedEffect
+        snapshotFlow { windowInfo.isWindowFocused }.first { it }
         focusRequester.requestFocus()
         keyboardController?.show()
     }
