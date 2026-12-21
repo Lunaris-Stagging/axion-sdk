@@ -486,6 +486,12 @@ public class AppLockService {
         }
         if (newKey != null) {
             cancelTimeoutLock(newKey);
+            // The timeout runnable does not run in deep sleep, so a session may have expired
+            // without being locked. Do not revive it when coming back from another app.
+            if (!newKey.equals(mLastFocusedAppKey) && mUnlockedApps.contains(newKey)
+                    && !isSessionUnlocked(newFocus.packageName, newFocus.mUserId)) {
+                lockSessionKey(newKey);
+            }
             refreshSessionTimestamp(newKey);
         }
         mLastFocusedAppKey = newKey;
